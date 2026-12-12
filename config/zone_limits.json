@@ -1,0 +1,14 @@
+{
+  "steam_temp_c": {"min": 95.0, "max": 260.0},
+  "steam_pressure_kpa": {"min": 110.0, "max": 950.0},
+  "draw_ratio": {"min": 1.05, "max": 18.0},
+  "residence_sec": {"min": 0.5, "max": 180.0},
+  "tow_denier": {"min": 0.4, "max": 6.0},
+  "moisture_pct": {"min": 0.1, "max": 35.0},
+  "crystallinity_pct": {"min": 15.0, "max": 92.0},
+  "high_orientation_draw_min": 8.5,
+  "high_orientation_pressure_min": 380.0,
+  "outlier_mad_threshold": 3.5,
+  "outlier_min_weight": 0.15,
+  "long_tail_min_weight": 0.85
+}

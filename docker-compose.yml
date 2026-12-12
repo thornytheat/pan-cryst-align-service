@@ -1,0 +1,20 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18540:8080"
+    environment:
+      PYTHONPATH: /app/src
+      PAN_CRYST_DB: /app/data/fiber_vault.sqlite3
+    volumes:
+      - pan_cryst_data:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  pan_cryst_data:

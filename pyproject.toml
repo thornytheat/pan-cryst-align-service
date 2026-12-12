@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pan-cryst-align"
+version = "0.1.0"
+description = "PAN precursor steam-stretching crystallinity micro-batch sharded aggregation and numeric alignment"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+pan-cryst-align = "pan_cryst_align.cli:main"

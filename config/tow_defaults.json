@@ -1,0 +1,19 @@
+{
+  "rule_version": "steam-v2026.1",
+  "feature_names": [
+    "steam_temp_c",
+    "steam_pressure_kpa",
+    "draw_ratio",
+    "residence_sec",
+    "tow_denier",
+    "moisture_pct"
+  ],
+  "sentinel_values": [-999.0, -9999.0, 99999.0],
+  "ridge_alpha": 0.05,
+  "learning_rate": 0.15,
+  "max_grad_norm": 4.0,
+  "accum_steps": 4,
+  "default_micro_batch_size": 16,
+  "window_duration_ms": 3600000,
+  "parity_tolerance": 1e-9
+}
