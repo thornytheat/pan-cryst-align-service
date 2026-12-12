@@ -33,6 +33,9 @@
    - 相同 `batch_key` + 相同负载哈希重复提交返回 `replayed=true` 与原回执，不递增 `lock_version`。
    - 相同 `batch_key` + 不同负载哈希返回 `409 Conflict`（`idempotency_conflict`）。
    - `expected_lock_version` 与库内当前版本号不匹配返回 `409 Conflict`（`optimistic_lock_conflict`）。
+6. **规则时序防倒灌**：每条规则在首次注册时获得单调递增的 `rule_seq`。提交检查点时，若提交权重的 `rule_seq` 小于当前激活检查点所属规则的 `rule_seq`，该提交以 `stale` 状态落库审计（`applied_as_active=false`，回执携带留任的 `active_rule_version`），**绝不顶替新版结果**；同版本或更新版本正常生效。
+7. **跨线归属裁定**：`align` 负载按样本自身 `line_id` 确定性分组。单组保持声明产线兼容语义；多组时按产线字典序拆分为独立子批，各自以 `{batch_key}@{line_id}` 派生键提交，响应携带 `attribution` 核对回执（含逐组 `sample_count`、`source_line_ids`、`checkpoint_id` 与集合级 `attribution_digest`）。任何样本不会被丢弃或跨线混合。
+8. **乱序更正唯一性**：撤回分片仅使其所属检查点及其派生恢复副本（`origin_checkpoint_id` 链）递归失效，随后从**最新仍有效**（`active`/`superseded`）的检查点恢复激活状态。最终激活结果只取决于已撤回分片集合，与撤回到达顺序无关；`stale` 检查点永不作为恢复来源。
 
 ## 3. HTTP API 规范
 
@@ -71,7 +74,12 @@
   ]
 }
 ```
-响应 `200 OK`：包含 `intake`、`normalization`、`spinneret_gate`、`reduction`、`weights`、`residual_audit` 与 `commit_receipt`。
+响应 `200 OK`：包含 `intake`、`normalization`、`spinneret_gate`、`reduction`、`weights`、`residual_audit` 与 `commit_receipt`，并附加：
+- `multi_line`：是否触发了跨线拆分；
+- `attribution`：归属核对回执（`mode`、`group_count`、逐组 `groups`、`attribution_digest`）；
+- 跨线拆分时报文改为 `lines: {line_id: <单线结果>}` 映射，各组结果结构与单线一致。
+
+`commit_receipt` 额外字段：`applied_as_active`（旧规则提交为 `false`）与 `active_rule_version`（提交后实际留任/生效的规则版本）。
 
 ### `GET /api/v1/tow/checkpoints?line_id=line-A&limit=20`
 - `200 OK`：按 `lock_version` 倒序返回检查点数组与总数。
@@ -84,7 +92,11 @@
 
 ### `POST /api/v1/tow/rules`
 请求体：`{"rule_version": "steam-v2026.2", "activate": true, "sentinel_values": [-999.0, -9999.0]}`
-- `201 Created`：返回持久化后的规则记录。
+- `201 Created`：返回持久化后的规则记录（含单调递增的 `rule_seq`）。
+
+### 并发与可用性保证
+- 服务基于 `ThreadingHTTPServer` 多线程处理；持久层单连接由可重入锁串行化事务，并发上报叠加在线换版不会产生 `5xx` 或连接中断。
+- 未预期的内部异常一律映射为 JSON `500`（`internal_error` / `storage_error`），处理线程与监听套接字永不崩溃。
 
 ## 4. CLI 接口规范
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -79,6 +80,47 @@ class AlignmentOutcome:
             "weights": self.weights.to_dict(), "residual_audit": self.residual_audit,
             "commit_receipt": self.commit_receipt.to_dict(),
         }
+
+
+def _attribution_receipt(
+    batch_key: str,
+    declared_line: str,
+    mode: str,
+    entries: Sequence[tuple[str, Sequence[TowSample], CommitReceipt]],
+) -> dict[str, object]:
+    """Build the deterministic attribution receipt for an adjudicated payload.
+
+    The digest covers every ``sample_line -> committed_line | sample_id``
+    assignment in sorted order, so upstream callers can verify exactly which
+    samples were attributed to which line without re-sending the payload.
+    """
+    pairs: list[str] = []
+    groups: list[dict[str, object]] = []
+    for line_id, samples, receipt in entries:
+        for smp in samples:
+            pairs.append(f"{smp.line_id.strip()}->{line_id}|{smp.sample_id.strip()}")
+        groups.append({
+            "line_id": line_id,
+            "sample_count": len(samples),
+            "source_line_ids": sorted({s.line_id.strip() for s in samples}),
+            "batch_key": receipt.batch_key,
+            "checkpoint_id": receipt.checkpoint_id,
+            "lock_version": receipt.lock_version,
+            "rule_version": receipt.rule_version,
+            "applied_as_active": receipt.applied_as_active,
+            "active_rule_version": receipt.active_rule_version,
+        })
+    hasher = hashlib.sha256()
+    for pair in sorted(pairs):
+        hasher.update(pair.encode("utf-8") + b"\n")
+    return {
+        "batch_key": batch_key,
+        "declared_line_id": declared_line,
+        "mode": mode,
+        "group_count": len(groups),
+        "groups": groups,
+        "attribution_digest": hasher.hexdigest()[:24],
+    }
 
 
 class PanCrystPipeline:
@@ -170,7 +212,7 @@ class PanCrystPipeline:
             gate_res.to_summary_dict(), fin.to_summary_dict(), weights, residual.to_dict(), rcpt,
         )
 
-    def align_payload(self, payload: Mapping[str, object]) -> AlignmentOutcome:
+    def align_payload(self, payload: Mapping[str, object]) -> dict[str, object]:
         raw_samples = payload.get("samples")
         if not isinstance(raw_samples, list):
             raise ValueError("Request payload must include a 'samples' list")
@@ -184,10 +226,50 @@ class PanCrystPipeline:
                 tuple(str(z) for z in allowed) if isinstance(allowed, list) else (),
             )
         rv, bs, elv = payload.get("rule_version"), payload.get("batch_size"), payload.get("expected_lock_version")
-        return self.align_samples(
-            samples, str(payload.get("batch_key", "batch-default")), str(payload.get("line_id", "line-A")),
-            None if rv is None else str(rv), window, None if bs is None else int(bs), None if elv is None else int(elv),
-        )
+        batch_key = str(payload.get("batch_key", "batch-default"))
+        declared_line = str(payload.get("line_id", "")).strip()
+        rule_version = None if rv is None else str(rv)
+        batch_size = None if bs is None else int(bs)
+        expected_lock = None if elv is None else int(elv)
+
+        # System-adjudicated attribution boundary: samples are grouped by their
+        # own line_id so cross-line payloads can never blend statistics. A
+        # uniform batch keeps the declared line for backward compatibility;
+        # a mixed payload is split deterministically (sorted line order) and
+        # each group is committed to its own line with a derived batch key.
+        groups: dict[str, list[TowSample]] = {}
+        for smp in samples:
+            groups.setdefault(smp.line_id.strip() or declared_line or "line-A", []).append(smp)
+
+        if len(groups) <= 1:
+            sole_line = next(iter(groups), "") or declared_line or "line-A"
+            effective_line = declared_line or sole_line
+            outcome = self.align_samples(
+                samples, batch_key, effective_line, rule_version, window, batch_size, expected_lock,
+            )
+            data = outcome.to_dict()
+            data["multi_line"] = False
+            data["attribution"] = _attribution_receipt(
+                batch_key, effective_line, "single_line",
+                [(effective_line, samples, outcome.commit_receipt)],
+            )
+            return data
+
+        lines_out: dict[str, object] = {}
+        entries: list[tuple[str, list[TowSample], CommitReceipt]] = []
+        for line_id in sorted(groups):
+            grp = groups[line_id]
+            outcome = self.align_samples(
+                grp, f"{batch_key}@{line_id}", line_id, rule_version, window, batch_size, expected_lock,
+            )
+            lines_out[line_id] = outcome.to_dict()
+            entries.append((line_id, grp, outcome.commit_receipt))
+        return {
+            "batch_key": batch_key,
+            "multi_line": True,
+            "attribution": _attribution_receipt(batch_key, declared_line, "split_by_sample_line", entries),
+            "lines": lines_out,
+        }
 
     def run_fault_replay(self) -> dict[str, object]:
         """Replay six key numerical, gating, versioning, and transactional fault scenarios."""

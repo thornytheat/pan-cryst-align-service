@@ -3,6 +3,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import sqlite3
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -72,8 +73,7 @@ class TowApiApplication:
             if verb == "POST":
                 payload = self._decode_json_body(body_bytes)
                 if path == "/api/v1/tow/align":
-                    outcome = self._pipeline.align_payload(payload)
-                    return HTTPStatus.OK, outcome.to_dict()
+                    return HTTPStatus.OK, self._pipeline.align_payload(payload)
 
                 if path == "/api/v1/tow/retract":
                     retract_key = str(payload.get("retract_key", "")).strip()
@@ -123,6 +123,12 @@ class TowApiApplication:
             return HTTPStatus.NOT_FOUND, {"error": str(exc), "code": "shard_not_found"}
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             return HTTPStatus.BAD_REQUEST, {"error": str(exc), "code": "bad_request"}
+        except sqlite3.Error as exc:
+            # Storage-layer failures must surface as a JSON 500, never as a
+            # crashed handler thread.
+            return HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc), "code": "storage_error"}
+        except Exception as exc:  # noqa: BLE001 - last-resort guard for zero-crash serving
+            return HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc), "code": "internal_error"}
 
     def _decode_json_body(self, body_bytes: bytes) -> dict[str, Any]:
         if not body_bytes:
